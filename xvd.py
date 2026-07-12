@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""XVD - X.com (Twitter) video downloader.
+
+Fetches tweet video metadata via yt-dlp, proposes a unique filename built
+from the upload metadata, lets you review/edit it, then downloads the video
+in the best available quality.
+
+Usage:
+    python3 xvd.py <tweet-url>        # interactive CLI download
+    python3 xvd.py --serve            # start local API + GUI on :8000
+    python3 xvd.py --selftest         # run built-in checks
+"""
+import argparse
+import html
+import json
+import logging
+import re
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+logger = logging.getLogger("xvd")
+
+ROOT = Path(__file__).resolve().parent
+DOWNLOAD_DIR = ROOT / "downloads"
+DOCS_DIR = ROOT / "docs"
+DEFAULT_PORT = 8000
+INFO_TIMEOUT = 120
+DOWNLOAD_TIMEOUT = 900
+SLUG_MAX_LEN = 60
+
+TWEET_URL_RE = re.compile(r"^https?://(www\.)?(x|twitter)\.com/[^/]+/status/\d+", re.I)
+
+
+def sanitize(text: str) -> str:
+    """Reduce arbitrary tweet text to a safe filename slug."""
+    text = re.sub(r"https?://\S+", "", text)          # drop links
+    text = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
+    text = re.sub(r"[\s_-]+", "_", text).strip("_")
+    return text[:SLUG_MAX_LEN].rstrip("_") or "video"
+
+
+def suggest_filename(meta: dict) -> str:
+    """Build a unique name from upload metadata: date_author_slug_tweetid.mp4."""
+    date = meta.get("upload_date") or "nodate"
+    author = sanitize(meta.get("uploader_id") or meta.get("uploader") or "unknown")
+    slug = sanitize(meta.get("title") or "")
+    vid = meta.get("id") or "noid"
+    return f"{date}_{author}_{slug}_{vid}.mp4"
+
+
+def fetch_metadata(url: str) -> dict:
+    """Return yt-dlp metadata for the first video in the tweet."""
+    if not TWEET_URL_RE.match(url.strip()):
+        raise ValueError("Not an X.com/Twitter status URL")
+    # ponytail: first video only; multi-video tweets need a --playlist-items sweep
+    cmd = ["yt-dlp", "--dump-json", "--no-download", "--playlist-items", "1", url.strip()]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=INFO_TIMEOUT)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip().splitlines()[-1] if result.stderr else "yt-dlp failed")
+    return json.loads(result.stdout.splitlines()[0])
+
+
+def metadata_summary(url: str) -> dict:
+    """Subset of metadata the CLI/GUI shows, plus the suggested filename."""
+    meta = fetch_metadata(url)
+    return {
+        "id": meta.get("id"),
+        "title": meta.get("title"),
+        "description": html.unescape(meta.get("description") or "")[:280],
+        "uploader": meta.get("uploader"),
+        "uploader_id": meta.get("uploader_id"),
+        "upload_date": meta.get("upload_date"),
+        "duration": meta.get("duration"),
+        "resolution": f"{meta.get('width')}x{meta.get('height')}" if meta.get("width") else None,
+        "like_count": meta.get("like_count"),
+        "repost_count": meta.get("repost_count"),
+        "suggested_filename": suggest_filename(meta),
+    }
+
+
+def unique_path(name: str) -> Path:
+    """downloads/<name>, adding _2, _3... if it already exists."""
+    name = Path(name).name  # strip any path components from user input
+    if not name.endswith(".mp4"):
+        name += ".mp4"
+    path = DOWNLOAD_DIR / name
+    n = 2
+    while path.exists():
+        path = DOWNLOAD_DIR / f"{Path(name).stem}_{n}.mp4"
+        n += 1
+    return path
+
+
+def download(url: str, filename: str) -> Path:
+    """Download best quality video+audio as mp4 to downloads/."""
+    if not TWEET_URL_RE.match(url.strip()):
+        raise ValueError("Not an X.com/Twitter status URL")
+    DOWNLOAD_DIR.mkdir(exist_ok=True)
+    out = unique_path(filename)
+    cmd = [
+        "yt-dlp", "--playlist-items", "1",
+        "-f", "bestvideo*+bestaudio/best",
+        "--merge-output-format", "mp4",
+        "-o", str(out), url.strip(),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT)
+    if result.returncode != 0 or not out.exists():
+        raise RuntimeError(result.stderr.strip().splitlines()[-1] if result.stderr else "download failed")
+    return out
+
+
+# ---------------------------------------------------------------- CLI
+
+def run_cli(url: str, assume_yes: bool) -> None:
+    logger.info("Fetching metadata...")
+    info = metadata_summary(url)
+    print(f"\n  Author:   {info['uploader']} (@{info['uploader_id']})")
+    print(f"  Date:     {info['upload_date']}")
+    print(f"  Title:    {info['title']}")
+    print(f"  Duration: {info['duration']}s   Resolution: {info['resolution']}")
+    print(f"\n  Suggested filename: {info['suggested_filename']}")
+    name = info["suggested_filename"]
+    if not assume_yes:
+        entered = input("  Press Enter to accept, or type a new name: ").strip()
+        if entered:
+            name = entered
+    logger.info("Downloading best quality...")
+    path = download(url, name)
+    size_mb = path.stat().st_size / 1e6
+    print(f"\n  Saved: {path} ({size_mb:.1f} MB)")
+
+
+# ---------------------------------------------------------------- Server
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self) -> None:  # CORS preflight
+        self._send(204, {})
+
+    def do_GET(self) -> None:
+        if self.path in ("/", "/index.html"):
+            body = (DOCS_DIR / "index.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/api/ping":
+            self._send(200, {"ok": True})
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            data = json.loads(self.rfile.read(length) or b"{}")
+            url = data.get("url", "")
+            if self.path == "/api/info":
+                self._send(200, metadata_summary(url))
+            elif self.path == "/api/download":
+                path = download(url, data.get("filename") or "video.mp4")
+                self._send(200, {"saved": str(path), "bytes": path.stat().st_size})
+            else:
+                self._send(404, {"error": "not found"})
+        except (ValueError, RuntimeError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
+            logger.error("Request failed: %s", exc)
+            self._send(400, {"error": str(exc)})
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        logger.info("%s %s", self.address_string(), fmt % args)
+
+
+def run_server(port: int) -> None:
+    logger.info("XVD server on http://localhost:%d  (downloads -> %s)", port, DOWNLOAD_DIR)
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+
+
+# ---------------------------------------------------------------- Selftest
+
+def selftest() -> None:
+    assert sanitize("Hello, World! https://t.co/xyz #wow") == "Hello_World_wow"
+    assert sanitize("") == "video"
+    assert len(sanitize("a" * 200)) <= SLUG_MAX_LEN
+    meta = {"upload_date": "20260101", "uploader_id": "nasa", "title": "Launch day!", "id": "123"}
+    assert suggest_filename(meta) == "20260101_nasa_Launch_day_123.mp4"
+    assert TWEET_URL_RE.match("https://x.com/nasa/status/123456")
+    assert TWEET_URL_RE.match("https://twitter.com/nasa/status/123456")
+    assert not TWEET_URL_RE.match("https://youtube.com/watch?v=x")
+    assert unique_path("../evil.mp4").parent == DOWNLOAD_DIR
+    print("selftest OK")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="X.com video downloader")
+    parser.add_argument("url", nargs="?", help="tweet URL")
+    parser.add_argument("--serve", action="store_true", help="run local API + GUI server")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("-y", "--yes", action="store_true", help="accept suggested filename")
+    parser.add_argument("--selftest", action="store_true")
+    args = parser.parse_args()
+
+    if args.selftest:
+        selftest()
+    elif args.serve:
+        run_server(args.port)
+    elif args.url:
+        run_cli(args.url, args.yes)
+    else:
+        parser.print_help()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
