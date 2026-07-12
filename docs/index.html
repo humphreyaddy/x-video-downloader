@@ -78,6 +78,12 @@ button.ghost:hover{background:rgba(195,245,60,.08)}
 .ledger .v.hl{color:var(--acid)}
 #tweetText{font-style:italic;color:#c9d3b8}
 
+.qopt{display:flex;align-items:center;gap:10px;font-size:13px;padding:9px 12px;border:1px solid var(--line);
+  border-radius:3px;margin-top:8px;cursor:pointer;transition:border-color .15s}
+.qopt:hover{border-color:var(--acid)}
+.qopt input{accent-color:var(--acid)}
+.qopt .best{color:var(--acid);font-size:11px;letter-spacing:.1em}
+
 .status{margin-top:18px;font-size:13px;color:var(--dim);min-height:20px;white-space:pre-wrap;word-break:break-all}
 .status.err{color:var(--red)}
 .status.ok{color:var(--acid)}
@@ -125,6 +131,8 @@ a{color:var(--acid)}
       <div class="k">Resolution</div> <div class="v hl" id="mRes"></div>
       <div class="k">Engagement</div> <div class="v" id="mEng"></div>
     </div>
+    <h2 style="margin-top:26px">Quality</h2>
+    <div id="qualityList"></div>
     <h2 style="margin-top:26px">Save as</h2>
     <div class="row">
       <input type="text" id="filename" spellcheck="false">
@@ -143,7 +151,7 @@ a{color:var(--acid)}
     <strong>Needs the local backend running.</strong> This page is static — the heavy lifting happens on your machine:<br>
     <code>git clone https://github.com/humphreyaddy/x-video-downloader && cd x-video-downloader</code><br>
     <code>brew install yt-dlp</code> (or <code>pipx install yt-dlp</code>) then <code>python3 xvd.py --serve</code><br>
-    Videos land in the repo's <code>downloads/</code> folder. Also works as a pure CLI: <code>python3 xvd.py &lt;url&gt;</code>
+    Videos land in your <code>~/Downloads</code> folder. Also works as a pure CLI: <code>python3 xvd.py &lt;url&gt;</code>
   </footer>
 </div>
 
@@ -200,6 +208,12 @@ $("inspectBtn").onclick = async () => {
     $("mDur").textContent = fmtDur(d.duration);
     $("mRes").textContent = d.resolution || "—";
     $("mEng").textContent = `${d.like_count ?? "?"} likes · ${d.repost_count ?? "?"} reposts`;
+    $("qualityList").innerHTML = (d.formats || []).map((f, i) => {
+      const size = f.filesize_approx ? ` · ~${(f.filesize_approx/1e6).toFixed(0)} MB` : "";
+      const best = i === 0 ? ' <span class="best">BEST</span>' : "";
+      return `<label class="qopt"><input type="radio" name="q" value="${f.format_id}" ${i===0?"checked":""}>
+        ${f.resolution} · ${f.tbr ?? "?"} kbps${size}${best}</label>`;
+    }).join("") || '<div class="status">No selectable formats — best available will be used.</div>';
     $("filename").value = suggested;
     $("metaStep").classList.remove("hidden");
     $("dlStep").classList.remove("hidden");
@@ -222,7 +236,8 @@ $("dlBtn").onclick = async () => {
   try{
     const r = await fetch(API + "/api/download", {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({url: currentUrl, filename})
+      body: JSON.stringify({url: currentUrl, filename,
+        format_id: document.querySelector("input[name=q]:checked")?.value || ""})
     });
     const d = await r.json();
     if(!r.ok) throw new Error(d.error || "request failed");

@@ -39,8 +39,8 @@ python3 xvd.py --serve
 
 Then open the [GitHub Pages GUI](https://humphreyaddy.github.io/x-video-downloader/)
 or just `http://localhost:8000`. Paste a tweet URL → **Inspect** → review the
-metadata and edit the proposed filename → **Download**. Videos are saved to
-`downloads/` in this repo.
+metadata, pick a quality, and edit the proposed filename → **Download**.
+Videos are saved to your `~/Downloads` folder.
 
 ### CLI
 
@@ -59,7 +59,8 @@ python3 xvd.py --selftest
 
 ## Notes & limits
 
-- Best quality is always requested (`bestvideo+bestaudio`, merged to mp4).
+- All of X's progressive mp4 qualities are listed; the best is preselected
+  and you can pick any other.
 - Name collisions are auto-resolved with `_2`, `_3`, … suffixes.
 - Multi-video tweets: only the first video is fetched.
 - Age-restricted/private tweets may need cookies; run yt-dlp manually with

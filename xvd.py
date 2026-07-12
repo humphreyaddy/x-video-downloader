@@ -24,7 +24,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("xvd")
 
 ROOT = Path(__file__).resolve().parent
-DOWNLOAD_DIR = ROOT / "downloads"
+DOWNLOAD_DIR = Path.home() / "Downloads"
 DOCS_DIR = ROOT / "docs"
 DEFAULT_PORT = 8000
 INFO_TIMEOUT = 120
@@ -63,10 +63,27 @@ def fetch_metadata(url: str) -> dict:
     return json.loads(result.stdout.splitlines()[0])
 
 
+def quality_options(meta: dict) -> list:
+    """Selectable qualities: X's progressive http mp4s (video+audio), best first."""
+    opts = [
+        {
+            "format_id": f["format_id"],
+            "resolution": f"{f.get('width')}x{f.get('height')}",
+            "tbr": f.get("tbr"),
+            "filesize_approx": f.get("filesize_approx"),
+        }
+        for f in meta.get("formats", [])
+        if f.get("height") and f.get("protocol") in ("http", "https")
+    ]
+    opts.sort(key=lambda o: o["tbr"] or 0, reverse=True)
+    return opts
+
+
 def metadata_summary(url: str) -> dict:
     """Subset of metadata the CLI/GUI shows, plus the suggested filename."""
     meta = fetch_metadata(url)
     return {
+        "formats": quality_options(meta),
         "id": meta.get("id"),
         "title": meta.get("title"),
         "description": html.unescape(meta.get("description") or "")[:280],
@@ -94,22 +111,25 @@ def unique_path(name: str) -> Path:
     return path
 
 
-def download(url: str, filename: str, stream: bool = False) -> Path:
-    """Download best quality video+audio as mp4 to downloads/.
+def download(url: str, filename: str, stream: bool = False, format_id: str = "") -> Path:
+    """Download the chosen (default: best) quality as mp4 to ~/Downloads.
 
     stream=True (CLI) shows yt-dlp progress live and has no time limit;
     stream=False (server) captures output with a hard timeout.
     """
     if not TWEET_URL_RE.match(url.strip()):
         raise ValueError("Not an X.com/Twitter status URL")
+    if format_id and not re.fullmatch(r"[\w.+-]+", format_id):
+        raise ValueError("Invalid format id")
     DOWNLOAD_DIR.mkdir(exist_ok=True)
     out = unique_path(filename)
     # "b" first: X's progressive http mp4s carry audio and are the true best
     # quality; bestvideo*+bestaudio wrongly favors low-bitrate HLS fragments
     # because X reports its http formats with unknown codecs.
+    selector = f"{format_id}/b/bv*+ba" if format_id else "b/bv*+ba"
     cmd = [
         "yt-dlp", "--playlist-items", "1",
-        "-f", "b/bv*+ba",
+        "-f", selector,
         "--merge-output-format", "mp4",
         "-o", str(out), url.strip(),
     ]
@@ -132,14 +152,26 @@ def run_cli(url: str, assume_yes: bool) -> None:
     print(f"  Date:     {info['upload_date']}")
     print(f"  Title:    {info['title']}")
     print(f"  Duration: {info['duration']}s   Resolution: {info['resolution']}")
+    fmts = info["formats"]
+    fmt_id = fmts[0]["format_id"] if fmts else ""
+    if fmts:
+        print("\n  Qualities:")
+        for i, f in enumerate(fmts, 1):
+            size = f" · ~{f['filesize_approx'] / 1e6:.0f} MB" if f["filesize_approx"] else ""
+            best = "  (best)" if i == 1 else ""
+            print(f"    {i}. {f['resolution']} @ {f['tbr'] or '?'} kbps{size}{best}")
+    if not assume_yes and len(fmts) > 1:
+        pick = input(f"  Quality [1-{len(fmts)}, Enter=1]: ").strip()
+        if pick.isdigit() and 1 <= int(pick) <= len(fmts):
+            fmt_id = fmts[int(pick) - 1]["format_id"]
     print(f"\n  Suggested filename: {info['suggested_filename']}")
     name = info["suggested_filename"]
     if not assume_yes:
         entered = input("  Press Enter to accept, or type a new name: ").strip()
         if entered:
             name = entered
-    logger.info("Downloading best quality...")
-    path = download(url, name, stream=True)
+    logger.info("Downloading...")
+    path = download(url, name, stream=True, format_id=fmt_id)
     size_mb = path.stat().st_size / 1e6
     print(f"\n  Saved: {path} ({size_mb:.1f} MB)")
 
@@ -180,7 +212,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/info":
                 self._send(200, metadata_summary(url))
             elif self.path == "/api/download":
-                path = download(url, data.get("filename") or "video.mp4")
+                path = download(url, data.get("filename") or "video.mp4",
+                                format_id=data.get("format_id") or "")
                 self._send(200, {"saved": str(path), "bytes": path.stat().st_size})
             else:
                 self._send(404, {"error": "not found"})
@@ -209,6 +242,12 @@ def selftest() -> None:
     assert TWEET_URL_RE.match("https://twitter.com/nasa/status/123456")
     assert not TWEET_URL_RE.match("https://youtube.com/watch?v=x")
     assert unique_path("../evil.mp4").parent == DOWNLOAD_DIR
+    fmts = quality_options({"formats": [
+        {"format_id": "hls-350", "height": 720, "protocol": "m3u8_native", "tbr": 350},
+        {"format_id": "http-2176", "width": 1280, "height": 720, "protocol": "https", "tbr": 2176},
+        {"format_id": "http-256", "width": 480, "height": 270, "protocol": "https", "tbr": 256},
+    ]})
+    assert [f["format_id"] for f in fmts] == ["http-2176", "http-256"]
     print("selftest OK")
 
 
