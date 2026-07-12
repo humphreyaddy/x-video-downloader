@@ -28,7 +28,7 @@ DOWNLOAD_DIR = ROOT / "downloads"
 DOCS_DIR = ROOT / "docs"
 DEFAULT_PORT = 8000
 INFO_TIMEOUT = 120
-DOWNLOAD_TIMEOUT = 900
+DOWNLOAD_TIMEOUT = 3600  # server mode only; CLI streams with no limit
 SLUG_MAX_LEN = 60
 
 TWEET_URL_RE = re.compile(r"^https?://(www\.)?(x|twitter)\.com/[^/]+/status/\d+", re.I)
@@ -94,21 +94,32 @@ def unique_path(name: str) -> Path:
     return path
 
 
-def download(url: str, filename: str) -> Path:
-    """Download best quality video+audio as mp4 to downloads/."""
+def download(url: str, filename: str, stream: bool = False) -> Path:
+    """Download best quality video+audio as mp4 to downloads/.
+
+    stream=True (CLI) shows yt-dlp progress live and has no time limit;
+    stream=False (server) captures output with a hard timeout.
+    """
     if not TWEET_URL_RE.match(url.strip()):
         raise ValueError("Not an X.com/Twitter status URL")
     DOWNLOAD_DIR.mkdir(exist_ok=True)
     out = unique_path(filename)
+    # "b" first: X's progressive http mp4s carry audio and are the true best
+    # quality; bestvideo*+bestaudio wrongly favors low-bitrate HLS fragments
+    # because X reports its http formats with unknown codecs.
     cmd = [
         "yt-dlp", "--playlist-items", "1",
-        "-f", "bestvideo*+bestaudio/best",
+        "-f", "b/bv*+ba",
         "--merge-output-format", "mp4",
         "-o", str(out), url.strip(),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT)
+    if stream:
+        result = subprocess.run(cmd)
+    else:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT)
     if result.returncode != 0 or not out.exists():
-        raise RuntimeError(result.stderr.strip().splitlines()[-1] if result.stderr else "download failed")
+        err = getattr(result, "stderr", None)
+        raise RuntimeError(err.strip().splitlines()[-1] if err else "download failed")
     return out
 
 
@@ -128,7 +139,7 @@ def run_cli(url: str, assume_yes: bool) -> None:
         if entered:
             name = entered
     logger.info("Downloading best quality...")
-    path = download(url, name)
+    path = download(url, name, stream=True)
     size_mb = path.stat().st_size / 1e6
     print(f"\n  Saved: {path} ({size_mb:.1f} MB)")
 
