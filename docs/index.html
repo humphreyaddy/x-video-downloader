@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>XVD — X.com Video Downloader</title>
+<title>XVD — Video Downloader (X · YouTube · TikTok · Instagram · Facebook · Bluesky)</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@400;700;900&family=IBM+Plex+Mono:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
@@ -107,14 +107,14 @@ a{color:var(--acid)}
       <div class="brand">XVD<em>.</em></div>
       <span class="pill" id="pill"><span class="dot"></span><span id="pillText">backend offline</span></span>
     </div>
-    <p class="tag">Save any X.com video in best quality, named from its upload metadata — reviewed by you before it hits the disk.</p>
+    <p class="tag">Save videos from X, YouTube, TikTok, Instagram, Facebook &amp; Bluesky in best quality, named from upload metadata — reviewed by you before it hits the disk.</p>
   </header>
 
   <section class="step">
     <span class="step-num">01 / PASTE</span>
-    <h2>Tweet URL</h2>
+    <h2>Video URL</h2>
     <div class="row">
-      <input type="text" id="url" placeholder="https://x.com/user/status/…" spellcheck="false">
+      <input type="text" id="url" placeholder="https://…  (X · YouTube · TikTok · Instagram · Facebook · Bluesky)" spellcheck="false">
       <button id="inspectBtn">Inspect</button>
     </div>
     <div class="status" id="inspectStatus"></div>
@@ -126,7 +126,7 @@ a{color:var(--acid)}
     <div class="ledger">
       <div class="k">Author</div>     <div class="v" id="mAuthor"></div>
       <div class="k">Uploaded</div>   <div class="v" id="mDate"></div>
-      <div class="k">Tweet</div>      <div class="v" id="tweetText"></div>
+      <div class="k">Caption</div>    <div class="v" id="tweetText"></div>
       <div class="k">Duration</div>   <div class="v" id="mDur"></div>
       <div class="k">Resolution</div> <div class="v hl" id="mRes"></div>
       <div class="k">Engagement</div> <div class="v" id="mEng"></div>
@@ -207,7 +207,9 @@ $("inspectBtn").onclick = async () => {
     $("tweetText").textContent = d.description || d.title || "—";
     $("mDur").textContent = fmtDur(d.duration);
     $("mRes").textContent = d.resolution || "—";
-    $("mEng").textContent = `${d.like_count ?? "?"} likes · ${d.repost_count ?? "?"} reposts`;
+    $("mEng").textContent = d.repost_count != null
+      ? `${d.like_count ?? "?"} likes · ${d.repost_count} reposts`
+      : `${d.like_count ?? "?"} likes · ${d.view_count ?? "?"} views`;
     $("qualityList").innerHTML = (d.formats || []).map((f, i) => {
       const size = f.filesize_approx ? ` · ~${(f.filesize_approx/1e6).toFixed(0)} MB` : "";
       const best = i === 0 ? ' <span class="best">BEST</span>' : "";

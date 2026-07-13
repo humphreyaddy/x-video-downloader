@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""XVD - X.com (Twitter) video downloader.
+"""XVD - video downloader for X/Twitter, YouTube, Facebook, Instagram, TikTok, Bluesky.
 
-Fetches tweet video metadata via yt-dlp, proposes a unique filename built
+Fetches video metadata via yt-dlp, proposes a unique filename built
 from the upload metadata, lets you review/edit it, then downloads the video
 in the best available quality.
 
 Usage:
-    python3 xvd.py <tweet-url>        # interactive CLI download
+    python3 xvd.py <video-url>        # interactive CLI download
     python3 xvd.py --serve            # start local API + GUI on :8000
     python3 xvd.py --selftest         # run built-in checks
 """
@@ -31,7 +31,20 @@ INFO_TIMEOUT = 120
 DOWNLOAD_TIMEOUT = 3600  # server mode only; CLI streams with no limit
 SLUG_MAX_LEN = 60
 
-TWEET_URL_RE = re.compile(r"^https?://(www\.)?(x|twitter)\.com/[^/]+/status/\d+", re.I)
+# hostname allowlist — path validation is yt-dlp's job
+# bsky.app also covers video.bsky.app (copy-address CDN links) and
+# bsky.dev covers main.bsky.dev via the optional subdomain prefix below.
+SUPPORTED_URL_RE = re.compile(
+    r"^https?://([\w-]+\.)?(x\.com|twitter\.com|youtube\.com|youtu\.be|"
+    r"facebook\.com|fb\.watch|instagram\.com|tiktok\.com|bsky\.app|bsky\.dev)/\S+", re.I)
+# Platforms whose http(s) formats are already-merged progressive mp4s, so the
+# best one should be picked directly instead of the bv*+ba merge path.
+# Deliberately excludes video.bsky.app copy-address links (HLS-only, no
+# progressive format) — those fall through to the per-height branch instead.
+PROGRESSIVE_URL_RE = re.compile(
+    r"^https?://(www\.)?((x|twitter)\.com|bsky\.app|main\.bsky\.dev)/", re.I)
+UNSUPPORTED_MSG = ("Unsupported URL — supported: X/Twitter, YouTube, Facebook, "
+                    "Instagram, TikTok, Bluesky")
 
 
 def sanitize(text: str) -> str:
@@ -52,10 +65,10 @@ def suggest_filename(meta: dict) -> str:
 
 
 def fetch_metadata(url: str) -> dict:
-    """Return yt-dlp metadata for the first video in the tweet."""
-    if not TWEET_URL_RE.match(url.strip()):
-        raise ValueError("Not an X.com/Twitter status URL")
-    # ponytail: first video only; multi-video tweets need a --playlist-items sweep
+    """Return yt-dlp metadata for the first video at the URL."""
+    if not SUPPORTED_URL_RE.match(url.strip()):
+        raise ValueError(UNSUPPORTED_MSG)
+    # ponytail: first video only; multi-video posts need a --playlist-items sweep
     cmd = ["yt-dlp", "--dump-json", "--no-download", "--playlist-items", "1", url.strip()]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=INFO_TIMEOUT)
     if result.returncode != 0:
@@ -63,19 +76,45 @@ def fetch_metadata(url: str) -> dict:
     return json.loads(result.stdout.splitlines()[0])
 
 
-def quality_options(meta: dict) -> list:
-    """Selectable qualities: X's progressive http mp4s (video+audio), best first."""
+def quality_options(meta: dict, progressive: bool = True) -> list:
+    """Selectable qualities, best first.
+
+    Progressive-first platforms (X, Bluesky post links): progressive http
+    mp4s (video+audio) listed by real format_id.
+    Others: one option per distinct height with synthetic id "h<height>",
+    resolved to a bv*+ba selector at download time.
+    """
+    if progressive:
+        opts = [
+            {
+                "format_id": f["format_id"],
+                "resolution": f"{f.get('width')}x{f.get('height')}",
+                "tbr": f.get("tbr"),
+                "filesize_approx": f.get("filesize_approx"),
+            }
+            for f in meta.get("formats", [])
+            if f.get("height") and f.get("protocol") in ("http", "https")
+        ]
+        opts.sort(key=lambda o: o["tbr"] or 0, reverse=True)
+        return opts
+    best_per_height: dict = {}
+    for f in meta.get("formats", []):
+        h = f.get("height")
+        if not h or f.get("vcodec") in (None, "none"):
+            continue
+        cur = best_per_height.get(h)
+        if cur is None or (f.get("tbr") or 0) > (cur.get("tbr") or 0):
+            best_per_height[h] = f
     opts = [
         {
-            "format_id": f["format_id"],
-            "resolution": f"{f.get('width')}x{f.get('height')}",
+            "format_id": f"h{h}",
+            "resolution": f"{f.get('width')}x{h}" if f.get("width") else f"{h}p",
             "tbr": f.get("tbr"),
             "filesize_approx": f.get("filesize_approx"),
         }
-        for f in meta.get("formats", [])
-        if f.get("height") and f.get("protocol") in ("http", "https")
+        for h, f in best_per_height.items()
     ]
-    opts.sort(key=lambda o: o["tbr"] or 0, reverse=True)
+    opts.sort(key=lambda o: int(o["format_id"][1:]), reverse=True)
     return opts
 
 
@@ -83,7 +122,7 @@ def metadata_summary(url: str) -> dict:
     """Subset of metadata the CLI/GUI shows, plus the suggested filename."""
     meta = fetch_metadata(url)
     return {
-        "formats": quality_options(meta),
+        "formats": quality_options(meta, progressive=bool(PROGRESSIVE_URL_RE.match(url.strip()))),
         "id": meta.get("id"),
         "title": meta.get("title"),
         "description": html.unescape(meta.get("description") or "")[:280],
@@ -94,6 +133,7 @@ def metadata_summary(url: str) -> dict:
         "resolution": f"{meta.get('width')}x{meta.get('height')}" if meta.get("width") else None,
         "like_count": meta.get("like_count"),
         "repost_count": meta.get("repost_count"),
+        "view_count": meta.get("view_count"),
         "suggested_filename": suggest_filename(meta),
     }
 
@@ -111,24 +151,43 @@ def unique_path(name: str) -> Path:
     return path
 
 
+def build_selector(url: str, format_id: str = "") -> str:
+    """yt-dlp -f selector for the platform and chosen quality.
+
+    Progressive-first (X, Bluesky post links): "b" first — their progressive
+    http mp4s carry audio and are the true best quality; bestvideo*+bestaudio
+    wrongly favors low-bitrate HLS fragments because these sites report http
+    formats with unknown codecs.
+    Others: bv*+ba merge (YouTube's best qualities are video-only DASH),
+    capped at the chosen height for synthetic "h<height>" ids.
+    """
+    if PROGRESSIVE_URL_RE.match(url.strip()):
+        return f"{format_id}/b/bv*+ba" if format_id else "b/bv*+ba"
+    m = re.fullmatch(r"h(\d+)", format_id)
+    if m:
+        h = m.group(1)
+        return f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"
+    return "bv*+ba/b"
+
+
 def download(url: str, filename: str, stream: bool = False, format_id: str = "") -> Path:
     """Download the chosen (default: best) quality as mp4 to ~/Downloads.
 
     stream=True (CLI) shows yt-dlp progress live and has no time limit;
     stream=False (server) captures output with a hard timeout.
     """
-    if not TWEET_URL_RE.match(url.strip()):
-        raise ValueError("Not an X.com/Twitter status URL")
+    if not SUPPORTED_URL_RE.match(url.strip()):
+        raise ValueError(UNSUPPORTED_MSG)
     if format_id and not re.fullmatch(r"[\w.+-]+", format_id):
         raise ValueError("Invalid format id")
     DOWNLOAD_DIR.mkdir(exist_ok=True)
     out = unique_path(filename)
-    # "b" first: X's progressive http mp4s carry audio and are the true best
-    # quality; bestvideo*+bestaudio wrongly favors low-bitrate HLS fragments
-    # because X reports its http formats with unknown codecs.
-    selector = f"{format_id}/b/bv*+ba" if format_id else "b/bv*+ba"
+    selector = build_selector(url, format_id)
     cmd = [
-        "yt-dlp", "--playlist-items", "1",
+        # --continue is yt-dlp's default; made explicit so a retry with the
+        # same output path (see unique_path) always resumes an interrupted
+        # download instead of silently depending on that default.
+        "yt-dlp", "--continue", "--playlist-items", "1",
         "-f", selector,
         "--merge-output-format", "mp4",
         "-o", str(out), url.strip(),
@@ -238,9 +297,26 @@ def selftest() -> None:
     assert len(sanitize("a" * 200)) <= SLUG_MAX_LEN
     meta = {"upload_date": "20260101", "uploader_id": "nasa", "title": "Launch day!", "id": "123"}
     assert suggest_filename(meta) == "20260101_nasa_Launch_day_123.mp4"
-    assert TWEET_URL_RE.match("https://x.com/nasa/status/123456")
-    assert TWEET_URL_RE.match("https://twitter.com/nasa/status/123456")
-    assert not TWEET_URL_RE.match("https://youtube.com/watch?v=x")
+    for good in (
+        "https://x.com/nasa/status/123456",
+        "https://twitter.com/nasa/status/123456",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://www.tiktok.com/@user/video/7123456789",
+        "https://www.instagram.com/reel/Cabc123/",
+        "https://fb.watch/abc123/",
+        "https://www.facebook.com/user/videos/123456/",
+        "https://bsky.app/profile/nasa.bsky.social/post/3l4omssdl632g",
+        "https://main.bsky.dev/profile/nasa.bsky.social/post/3l4omssdl632g",
+        "https://video.bsky.app/watch/did%3Aplc%3Aabc/cidvalue/playlist.m3u8",
+    ):
+        assert SUPPORTED_URL_RE.match(good), good
+    assert not SUPPORTED_URL_RE.match("https://vimeo.com/123")
+    assert not SUPPORTED_URL_RE.match("notaurl")
+    assert PROGRESSIVE_URL_RE.match("https://x.com/nasa/status/123456")
+    assert not PROGRESSIVE_URL_RE.match("https://www.youtube.com/watch?v=x")
+    assert PROGRESSIVE_URL_RE.match("https://bsky.app/profile/nasa.bsky.social/post/3l4omssdl632g")
+    assert not PROGRESSIVE_URL_RE.match("https://video.bsky.app/watch/did%3Aplc%3Aabc/cid/playlist.m3u8")
     assert unique_path("../evil.mp4").parent == DOWNLOAD_DIR
     fmts = quality_options({"formats": [
         {"format_id": "hls-350", "height": 720, "protocol": "m3u8_native", "tbr": 350},
@@ -248,12 +324,25 @@ def selftest() -> None:
         {"format_id": "http-256", "width": 480, "height": 270, "protocol": "https", "tbr": 256},
     ]})
     assert [f["format_id"] for f in fmts] == ["http-2176", "http-256"]
+    fmts = quality_options({"formats": [
+        {"format_id": "137", "width": 1920, "height": 1080, "vcodec": "avc1", "tbr": 4000},
+        {"format_id": "248", "width": 1280, "height": 720, "vcodec": "vp9", "tbr": 1500},
+        {"format_id": "136", "width": 1280, "height": 720, "vcodec": "avc1", "tbr": 1200},
+        {"format_id": "140", "vcodec": "none", "tbr": 129},
+    ]}, progressive=False)
+    assert [f["format_id"] for f in fmts] == ["h1080", "h720"]
+    assert fmts[1]["tbr"] == 1500
+    assert build_selector("https://x.com/a/status/1", "http-2176") == "http-2176/b/bv*+ba"
+    assert build_selector("https://youtu.be/abc", "h1080") == "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b"
+    assert build_selector("https://youtu.be/abc") == "bv*+ba/b"
+    assert build_selector("https://bsky.app/profile/a/post/1", "blob") == "blob/b/bv*+ba"
     print("selftest OK")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="X.com video downloader")
-    parser.add_argument("url", nargs="?", help="tweet URL")
+    parser = argparse.ArgumentParser(
+        description="Video downloader for X/Twitter, YouTube, Facebook, Instagram, TikTok, Bluesky")
+    parser.add_argument("url", nargs="?", help="video URL")
     parser.add_argument("--serve", action="store_true", help="run local API + GUI server")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("-y", "--yes", action="store_true", help="accept suggested filename")

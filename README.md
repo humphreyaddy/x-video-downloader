@@ -1,9 +1,9 @@
-# XVD — X.com Video Downloader
+# XVD — Video Downloader (X · YouTube · TikTok · Instagram · Facebook · Bluesky)
 
-Download videos from X.com (Twitter) in the best available quality, saved with
-unique filenames built from the upload metadata
-(`<upload_date>_<author>_<tweet_text_slug>_<tweet_id>.mp4`), with a chance to
-review and edit the filename before saving.
+Download videos from X.com (Twitter), YouTube, TikTok, Instagram, Facebook,
+and Bluesky in the best available quality, saved with unique filenames built
+from the upload metadata (`<upload_date>_<author>_<caption_slug>_<video_id>.mp4`),
+with a chance to review and edit the filename before saving.
 
 **GUI:** https://humphreyaddy.github.io/x-video-downloader/
 
@@ -38,7 +38,7 @@ python3 xvd.py --serve
 ```
 
 Then open the [GitHub Pages GUI](https://humphreyaddy.github.io/x-video-downloader/)
-or just `http://localhost:8000`. Paste a tweet URL → **Inspect** → review the
+or just `http://localhost:8000`. Paste a video URL → **Inspect** → review the
 metadata, pick a quality, and edit the proposed filename → **Download**.
 Videos are saved to your `~/Downloads` folder.
 
@@ -59,11 +59,22 @@ python3 xvd.py --selftest
 
 ## Notes & limits
 
-- All of X's progressive mp4 qualities are listed; the best is preselected
-  and you can pick any other.
+- Supported sites: X/Twitter, YouTube (incl. Shorts, youtu.be), TikTok,
+  Instagram (posts/reels), Facebook (incl. fb.watch), Bluesky.
+- X: all progressive mp4 qualities are listed. Other sites: one option per
+  resolution; video+audio are merged to mp4 (needs `ffmpeg` for >360p YouTube).
+- Bluesky accepts either a post link (`bsky.app/profile/.../post/...`) — full
+  metadata plus a progressive best-quality mp4 — or a copied video address
+  (`video.bsky.app/...`, from right-click → copy video address on the player)
+  — works too, but with no author/caption metadata since it's a raw stream URL.
+- Downloads resume automatically: retrying a URL that was interrupted
+  continues the same partial file instead of starting over, as long as the
+  suggested filename isn't changed between attempts.
 - Name collisions are auto-resolved with `_2`, `_3`, … suffixes.
-- Multi-video tweets: only the first video is fetched.
-- Age-restricted/private tweets may need cookies; run yt-dlp manually with
+- Multi-video posts/playlists: only the first video is fetched.
+- Private, age-restricted, or login-walled videos (common on Instagram and
+  Facebook) may need cookies; run yt-dlp manually with
   `--cookies-from-browser` for those.
 - The server binds to `127.0.0.1` only — nothing is exposed to your network.
-- Personal use only; respect X's Terms of Service and content owners' rights.
+- Personal use only; respect each platform's Terms of Service and content
+  owners' rights.
