@@ -11,6 +11,7 @@ Usage:
     python3 xvd.py --selftest         # run built-in checks
 """
 import argparse
+import os
 import html
 import json
 import logging
@@ -285,8 +286,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def run_server(port: int) -> None:
-    logger.info("XVD server on http://localhost:%d  (downloads -> %s)", port, DOWNLOAD_DIR)
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    bind_addr = os.environ.get("XVD_BIND", "127.0.0.1")
+    logger.info("XVD server on http://%s:%d  (downloads -> %s)", bind_addr, port, DOWNLOAD_DIR)
+    ThreadingHTTPServer((bind_addr, port), Handler).serve_forever()
 
 
 # ---------------------------------------------------------------- Selftest

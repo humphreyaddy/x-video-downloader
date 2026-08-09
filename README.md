@@ -78,3 +78,29 @@ python3 xvd.py --selftest
 - The server binds to `127.0.0.1` only — nothing is exposed to your network.
 - Personal use only; respect each platform's Terms of Service and content
   owners' rights.
+
+## Docker
+
+Build the image:
+
+```bash
+docker build -t xvd .
+```
+
+Run (Linux / macOS):
+
+```bash
+docker run --rm -p 8000:8000 -v "$HOME/Downloads:/root/Downloads" xvd
+```
+
+Run (PowerShell / Windows):
+
+```powershell
+docker run --rm -p 8000:8000 -v ${env:USERPROFILE}\\Downloads:/root/Downloads xvd
+```
+
+Then open the GUI at `http://localhost:8000` or use the CLI inside the container:
+
+```bash
+docker run --rm -it -v "$HOME/Downloads:/root/Downloads" xvd python xvd.py "<video-url>"
+```
