@@ -98,6 +98,12 @@ a{color:var(--acid)}
 @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (max-width:600px){.ledger{grid-template-columns:110px 1fr}.tag{text-align:left}}
+.pl-list{max-height:420px;overflow-y:auto;margin-top:14px}
+.pl-title{flex:1;min-width:0;overflow-wrap:anywhere}
+.pl-len,.pl-state{color:var(--dim);font-size:12px}
+.pl-state.ok{color:var(--acid)}
+.pl-state.err{color:var(--red);max-width:45%;overflow-wrap:anywhere}
+.pl-count{align-self:center;color:var(--dim);font-size:13px}
 </style>
 </head>
 <body>
@@ -140,11 +146,29 @@ a{color:var(--acid)}
     </div>
   </section>
 
+  <section class="step hidden" id="plStep">
+    <span class="step-num">02 / CHOOSE</span>
+    <h2 id="plTitle"></h2>
+    <div class="row">
+      <button class="ghost" id="plAll">Select all</button>
+      <button class="ghost" id="plNone">Select none</button>
+      <span class="pl-count" id="plCount" aria-live="polite"></span>
+    </div>
+    <div class="pl-list" id="plList"></div>
+    <h2 style="margin-top:26px">Quality for all</h2>
+    <div>
+      <label class="qopt"><input type="radio" name="cap" value="" checked> Best that plays in QuickTime</label>
+      <label class="qopt"><input type="radio" name="cap" value="1080"> Up to 1080p</label>
+      <label class="qopt"><input type="radio" name="cap" value="720"> Up to 720p</label>
+      <label class="qopt"><input type="radio" name="cap" value="360"> Up to 360p</label>
+    </div>
+  </section>
+
   <section class="step hidden" id="dlStep">
     <span class="step-num">03 / SAVE</span>
     <h2>Download</h2>
-    <div class="row"><button id="dlBtn">Download best quality</button></div>
-    <div class="status" id="dlStatus"></div>
+    <div class="row"><button id="dlBtn">Download</button><button class="ghost hidden" id="stopBtn">Stop after this video</button></div>
+    <div class="status" id="dlStatus" aria-live="polite"></div>
   </section>
 
   <footer>
@@ -156,9 +180,11 @@ a{color:var(--acid)}
 </div>
 
 <script>
-const API = "http://localhost:8000";
+// Served by xvd.py: same origin, so --port works. On GitHub Pages: the default port.
+const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
+const API = LOCAL ? location.origin : "http://localhost:8791";
 const $ = id => document.getElementById(id);
-let suggested = "", currentUrl = "";
+let suggested = "", currentUrl = "", playlist = null, stopping = false;
 
 async function ping(){
   try{
@@ -172,10 +198,21 @@ async function ping(){
   }
 }
 ping(); setInterval(ping, 5000);
+if(LOCAL) document.querySelector("footer").textContent = "Videos are saved to your Downloads folder.";
 
 function setStatus(el, msg, cls, busy){
   el.className = "status" + (cls ? " " + cls : "");
-  el.innerHTML = (busy ? '<span class="spinner"></span>' : "") + msg;
+  el.innerHTML = busy ? '<span class="spinner"></span>' : "";
+  el.append(msg);
+}
+
+async function api(path, body){
+  const r = await fetch(API + path, {
+    method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)
+  });
+  const d = await r.json();
+  if(!r.ok) throw new Error(d.error || "request failed");
+  return d;
 }
 
 function fmtDate(d){
@@ -190,17 +227,16 @@ function fmtDur(s){
 
 $("inspectBtn").onclick = async () => {
   const url = $("url").value.trim();
-  if(!url) return setStatus($("inspectStatus"), "Paste a tweet URL first.", "err");
+  if(!url) return setStatus($("inspectStatus"), "Paste a video URL first.", "err");
   $("inspectBtn").disabled = true;
   setStatus($("inspectStatus"), "Fetching metadata…", "", true);
-  $("metaStep").classList.add("hidden"); $("dlStep").classList.add("hidden");
+  ["metaStep", "plStep", "dlStep"].forEach(id => $(id).classList.add("hidden"));
+  setStatus($("dlStatus"), "");
   try{
-    const r = await fetch(API + "/api/info", {
-      method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({url})
-    });
-    const d = await r.json();
-    if(!r.ok) throw new Error(d.error || "request failed");
+    const d = await api("/api/info", {url});
+    playlist = d.entries ? d : null;
+    $("dlBtn").textContent = playlist ? "Download selected" : "Download";
+    if(playlist) return showPlaylist();
     currentUrl = url; suggested = d.suggested_filename;
     $("mAuthor").textContent = `${d.uploader || "?"} (@${d.uploader_id || "?"})`;
     $("mDate").textContent = fmtDate(d.upload_date);
@@ -210,10 +246,11 @@ $("inspectBtn").onclick = async () => {
     $("mEng").textContent = d.repost_count != null
       ? `${d.like_count ?? "?"} likes · ${d.repost_count} reposts`
       : `${d.like_count ?? "?"} likes · ${d.view_count ?? "?"} views`;
-    $("qualityList").innerHTML = (d.formats || []).map((f, i) => {
+    const pick = pickFormat(d.formats || []);
+    $("qualityList").innerHTML = (d.formats || []).map(f => {
       const size = f.filesize_approx ? ` · ~${(f.filesize_approx/1e6).toFixed(0)} MB` : "";
-      const best = i === 0 ? ' <span class="best">BEST</span>' : "";
-      return `<label class="qopt"><input type="radio" name="q" value="${f.format_id}" ${i===0?"checked":""}>
+      const best = f === pick ? ' <span class="best">BEST</span>' : f.plays ? "" : ' <span class="best">NEEDS VLC</span>';
+      return `<label class="qopt"><input type="radio" name="q" value="${f.format_id}" ${f===pick?"checked":""}>
         ${f.resolution} · ${f.tbr ?? "?"} kbps${size}${best}</label>`;
     }).join("") || '<div class="status">No selectable formats — best available will be used.</div>';
     $("filename").value = suggested;
@@ -224,26 +261,98 @@ $("inspectBtn").onclick = async () => {
   }catch(e){
     const offline = e.name === "TypeError" || e.name === "TimeoutError";
     setStatus($("inspectStatus"),
-      offline ? "Can't reach the backend. Run: python3 xvd.py --serve  (see footer)" : "Error: " + e.message,
+      offline ? (LOCAL ? "XVD's downloader stopped. Quit XVD and open it again." : "Can't reach the backend. Run: python3 xvd.py --serve  (see footer)") : "Error: " + e.message,
       "err");
   }finally{ $("inspectBtn").disabled = false; }
 };
 
 $("resetName").onclick = () => { $("filename").value = suggested; };
 
+// Best quality QuickTime can play, up to a cap on the short side (so vertical videos count correctly).
+function pickFormat(formats, cap){
+  const shortSide = f => Math.min(...f.resolution.split("x").map(n => parseInt(n)));
+  const fits = formats.filter(f => !cap || shortSide(f) <= cap);
+  return fits.find(f => f.plays) || fits[0] || formats[formats.length - 1];
+}
+
+const boxes = () => [...$("plList").querySelectorAll("input")];
+function updateCount(){
+  $("plCount").textContent = `${boxes().filter(b => b.checked).length} of ${boxes().length} selected`;
+}
+function selectAll(on){ boxes().forEach(b => { b.checked = on; }); updateCount(); }
+$("plAll").onclick = () => selectAll(true);
+$("plNone").onclick = () => selectAll(false);
+$("plList").onchange = updateCount;
+$("stopBtn").onclick = () => { stopping = true; $("stopBtn").disabled = true; };
+
+function showPlaylist(){
+  $("plTitle").textContent = playlist.playlist;
+  $("plList").replaceChildren(...playlist.entries.map(e => {
+    const row = document.createElement("label");
+    row.className = "qopt";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !playlist.selected || playlist.selected === e.id;
+    const span = (cls, text) => Object.assign(document.createElement("span"), {className: cls, textContent: text});
+    row.append(box, span("pl-title", e.title), span("pl-len", fmtDur(e.duration)), span("pl-state", ""));
+    return row;
+  }));
+  updateCount();
+  $("plStep").classList.remove("hidden");
+  $("dlStep").classList.remove("hidden");
+  setStatus($("inspectStatus"), "Playlist loaded. Choose the videos you want below.", "ok");
+  $("plStep").scrollIntoView({behavior:"smooth", block:"nearest"});
+}
+
+async function downloadPlaylist(){
+  const all = boxes();
+  const jobs = playlist.entries.map((entry, i) => ({entry, box: all[i], state: all[i].parentElement.lastChild}))
+    .filter(j => j.box.checked);
+  if(!jobs.length) return setStatus($("dlStatus"), "Select at least one video first.", "err");
+  const cap = Number(document.querySelector("input[name=cap]:checked").value);
+  const mark = (job, text, cls) => { job.state.textContent = text; job.state.className = "pl-state " + (cls || ""); };
+  const controls = [$("dlBtn"), $("inspectBtn"), $("plAll"), $("plNone"), ...all];
+  controls.forEach(c => { c.disabled = true; });
+  stopping = false;
+  $("stopBtn").disabled = false;
+  $("stopBtn").classList.remove("hidden");
+  jobs.forEach(j => mark(j, "waiting"));
+  let done = 0, failed = 0;
+  for(const job of jobs){
+    if(stopping){ mark(job, ""); continue; }
+    setStatus($("dlStatus"), `Downloading ${done + failed + 1} of ${jobs.length}…`, "", true);
+    mark(job, "downloading");
+    try{
+      const info = await api("/api/info", {url: job.entry.url});
+      const d = await api("/api/download", {
+        url: job.entry.url, filename: info.suggested_filename, folder: playlist.playlist,
+        format_id: pickFormat(info.formats, cap)?.format_id || ""
+      });
+      mark(job, (d.skipped ? "already saved" : "saved") + (d.plays ? "" : ", needs VLC"), "ok");
+      job.box.checked = false;  // what stays ticked is what is left to do
+      done++;
+    }catch(e){
+      mark(job, "failed: " + e.message, "err");
+      failed++;
+    }
+  }
+  controls.forEach(c => { c.disabled = false; });
+  $("stopBtn").classList.add("hidden");
+  updateCount();
+  const left = jobs.length - done - failed;
+  setStatus($("dlStatus"), `${done} of ${jobs.length} saved in your Downloads folder` +
+    (failed ? `, ${failed} failed` : "") + (left ? `, ${left} not started` : "") + ".", failed ? "err" : "ok");
+}
+
 $("dlBtn").onclick = async () => {
+  if(playlist) return downloadPlaylist();
   const filename = $("filename").value.trim() || suggested;
   $("dlBtn").disabled = true;
-  setStatus($("dlStatus"), "Downloading best quality — this can take a minute…", "", true);
+  setStatus($("dlStatus"), "Downloading. This can take a few minutes…", "", true);
   try{
-    const r = await fetch(API + "/api/download", {
-      method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({url: currentUrl, filename,
-        format_id: document.querySelector("input[name=q]:checked")?.value || ""})
-    });
-    const d = await r.json();
-    if(!r.ok) throw new Error(d.error || "request failed");
-    setStatus($("dlStatus"), `Saved (${(d.bytes/1e6).toFixed(1)} MB) → ${d.saved}`, "ok");
+    const d = await api("/api/download", {url: currentUrl, filename,
+      format_id: document.querySelector("input[name=q]:checked")?.value || ""});
+    setStatus($("dlStatus"), `Saved (${(d.bytes/1e6).toFixed(1)} MB) → ${d.saved}` + (d.plays ? "" : ". QuickTime can't play this one, so open it in VLC."), "ok");
   }catch(e){
     setStatus($("dlStatus"), "Error: " + e.message, "err");
   }finally{ $("dlBtn").disabled = false; }

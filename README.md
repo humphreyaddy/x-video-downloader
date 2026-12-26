@@ -16,7 +16,7 @@ download videos by itself. XVD splits the work:
   [yt-dlp](https://github.com/yt-dlp/yt-dlp) for extraction. Runs as a CLI or
   as a tiny local API server.
 - `docs/index.html` — the GUI, hosted on GitHub Pages (and also served
-  locally). It talks to the local server at `http://localhost:8000`.
+  locally). It talks to the local server at `http://localhost:8791`.
 
 ## Setup
 
@@ -29,6 +29,18 @@ brew install yt-dlp        # or: pipx install yt-dlp
 Requires Python 3.9+ (macOS system Python is fine) and `ffmpeg` if a merge is
 ever needed (`brew install ffmpeg`).
 
+## Mac app
+
+```bash
+./app/build.sh
+```
+
+Builds `XVD.app` and installs it in `/Applications`. The app starts and stops
+its own backend on a free port and carries its own copy of the code. It needs
+Homebrew's `yt-dlp` and `ffmpeg`, and updates `yt-dlp` through Homebrew at most
+once a day, because sites change and old versions stop working. Re-run the
+script after changing the code.
+
 ## Usage
 
 ### GUI
@@ -38,7 +50,7 @@ python3 xvd.py --serve
 ```
 
 Then open the [GitHub Pages GUI](https://humphreyaddy.github.io/x-video-downloader/)
-or just `http://localhost:8000`. Paste a video URL → **Inspect** → review the
+or just `http://localhost:8791`. Paste a video URL → **Inspect** → review the
 metadata, pick a quality, and edit the proposed filename → **Download**.
 Videos are saved to your `~/Downloads` folder.
 
@@ -71,7 +83,11 @@ python3 xvd.py --selftest
   continues the same partial file instead of starting over, as long as the
   suggested filename isn't changed between attempts.
 - Name collisions are auto-resolved with `_2`, `_3`, … suffixes.
-- Multi-video posts/playlists: only the first video is fetched.
+- YouTube playlists: the GUI lists every video so you can download all or some,
+  into `~/Downloads/<playlist name>/`. Running it again skips finished videos.
+  The CLI, and multi-video posts on other sites, fetch one video only.
+- The default quality is the best one QuickTime can play. Higher ones that
+  need another player are marked "needs VLC".
 - Private, age-restricted, or login-walled videos (common on Instagram and
   Facebook) may need cookies; run yt-dlp manually with
   `--cookies-from-browser` for those.
